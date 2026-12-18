@@ -811,12 +811,15 @@
       }
       if (key !== epoch) { media.getTracks().forEach(t => t.stop()); return; }
       stream = media;
-      video.srcObject = media;
+      video.autoplay = true;
       video.muted = true;
       video.playsInline = true;
+      video.setAttribute('autoplay', '');
+      video.setAttribute('muted', '');
       video.setAttribute('playsinline', '');
-      video.setAttribute('webkit-playsinline', 'true');
+      video.setAttribute('webkit-playsinline', '');
       video.setAttribute('x5-playsinline', 'true');
+      video.srcObject = media;
       media.getVideoTracks()[0].onended = () => {
         if (key !== epoch) return;
         closeCam();
@@ -1484,7 +1487,7 @@
 
   async function request(url, options = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const timer = setTimeout(() => controller.abort(), 45000);
     try {
       const response = await fetch(url, {
         ...options, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',

@@ -605,7 +605,7 @@ dialog.open-fallback, #help.open-fallback { z-index: 25; box-shadow: 0 0 0 150vm
         <button id="mute" aria-label="音乐开关">静音</button>
       </div>
       <div id="camPip" hidden aria-label="手势摄像头预览">
-        <video id="camVideo" autoplay playsinline muted></video>
+        <video id="camVideo" autoplay playsinline webkit-playsinline muted></video>
         <div id="camBadge"><i class="cam-dot" aria-hidden="true"></i><span id="camState">摄像头连接中</span></div>
         <div id="camProgress" hidden><div id="camProgressBar"></div></div>
       </div>
@@ -5787,12 +5787,15 @@ void main(){
       }
       if (key !== epoch) { media.getTracks().forEach(t => t.stop()); return; }
       stream = media;
-      video.srcObject = media;
+      video.autoplay = true;
       video.muted = true;
       video.playsInline = true;
+      video.setAttribute('autoplay', '');
+      video.setAttribute('muted', '');
       video.setAttribute('playsinline', '');
-      video.setAttribute('webkit-playsinline', 'true');
+      video.setAttribute('webkit-playsinline', '');
       video.setAttribute('x5-playsinline', 'true');
+      video.srcObject = media;
       media.getVideoTracks()[0].onended = () => {
         if (key !== epoch) return;
         closeCam();
