@@ -75,8 +75,8 @@
     });
   }
 
-  async function fetchAsset(path) {
-    const response = await fetch('./assets/' + path, { mode: 'same-origin' });
+  async function fetchAsset(path, signal) {
+    const response = await fetch('./assets/' + path, { mode: 'same-origin', signal });
     if (!response.ok) throw new Error('本地资源不可用');
     return response;
   }
@@ -164,7 +164,7 @@
     hidden('reform', wrapped || busy);
     hidden('unwrap', !wrapped);
     hidden('dock', wrapped || busy || (!n && !hasLetter));
-    hidden('camera', !view || wrapped);
+    hidden('camera', !view || wrapped || (!author && !n));
     hidden('hint', wrapped || busy || !n);
     hidden('selected', wrapped || busy || !level || !n);
     say('selected', '第 ' + (selected + 1) + ' / ' + n + ' 张');
@@ -388,7 +388,7 @@
 
     let cardsState = [];
     if (n > 0 && (level > 0 || cardExit > 0)) {
-      const place = window.StarRing3D.computeFraming(eye, target, aspect, 46);
+      const place = cameraFraming(window.StarRing3D.computeFraming(eye, target, aspect, 46));
       const deckParams = swipeAnim ? {
         activeIndex: swipeAnim.from,
         nextIndex: swipeAnim.to,
@@ -462,82 +462,201 @@
   }
 
   // MediaPipe 隔空挥手手势（仅在点击「开启手势」时按需懒加载本站静态资源）
-  let camBusy = false, stream = null, mp = null, loading = null, epoch = 0, camTimer = null, video = null, prevTS = 0;
+  // 模型与完整离线礼物共用原始字节。缓存不可用时仍能从同源加载。
+  const mpSizes = [137735, 204284, 9574032, 7819105];
+  let mpAssetBuffers = null;
+
+  async function handAssets(onProgress = () => {}, signal) {
+    if (mpAssetBuffers) return mpAssetBuffers;
+    if (isFileProto && !window.STAR_RING_LOCAL_MP) await loadLocalScript('./assets/doubao-mediapipe.js');
+    if (window.STAR_RING_LOCAL_MP) {
+      return mpAssetBuffers = mpFiles.map(f => b64ToBytes(window.STAR_RING_LOCAL_MP[f]).buffer);
+    }
+    if (isFileProto) throw new Error('缺少本地手势资源');
+
+    let cache;
+    try { cache = await caches.open('xinghuan-mediapipe-v1'); } catch {}
+    const received = mpFiles.map(() => 0), totals = mpSizes.slice();
+    const sum = values => values.reduce((a, b) => a + b, 0);
+    function report(i, size) {
+      received[i] = size;
+      onProgress(min(99, floor(100 * sum(received) / sum(totals))));
+    }
+    const buffers = await Promise.all(mpFiles.map(async (file, i) => {
+      const path = './assets/mediapipe/' + file;
+      if (cache) {
+        try {
+          const hit = await cache.match(path);
+          if (hit) {
+            const data = await hit.arrayBuffer();
+            if (data.byteLength === mpSizes[i]) {
+              report(i, data.byteLength);
+              return data;
+            }
+          }
+        } catch {}
+      }
+      const response = await fetch(path, { mode: 'same-origin', signal });
+      if (!response.ok) throw new Error('手势资源不可用');
+      const length = Number(response.headers.get('Content-Length'));
+      if (!response.headers.get('Content-Encoding') && length >= mpSizes[i]) totals[i] = length;
+      let data;
+      if (response.body?.getReader) {
+        const reader = response.body.getReader();
+        // 四份静态文件的解压后大小已知，直接写入目标缓冲区，避免在手机上保留两份大文件。
+        const bytes = new Uint8Array(mpSizes[i]);
+        let size = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (size + value.byteLength > bytes.length) {
+              reader.cancel().catch(() => {});
+              throw new Error('手势资源尺寸异常');
+            }
+            bytes.set(value, size);
+            size += value.byteLength;
+            report(i, size);
+          }
+        } finally { reader.releaseLock(); }
+        if (size !== bytes.length) throw new Error('手势资源不完整');
+        data = bytes.buffer;
+      } else {
+        data = await response.arrayBuffer();
+        if (data.byteLength !== mpSizes[i]) throw new Error('手势资源不完整');
+        report(i, data.byteLength);
+      }
+      // 只持久化完整的解压后内容，避免缓存截断的文件或错误页。
+      if (cache) {
+        try { await cache.put(path, new Response(data)); } catch {}
+      }
+      return data;
+    }));
+    return mpAssetBuffers = buffers;
+  }
+
+  function cameraBlocked() {
+    return busy || importing || exporting || mode === 'wrapped';
+  }
+
+  function prepareCameraPhotos(signal) {
+    if (author && !model.photos.length) {
+      return addImages(null, false, { keepCamera: true, targetLevel: 0, signal });
+    }
+  }
+
+  // BEGIN SHARED CAMERA
+  // 此段也由离线模板构建脚本内联。仅手势资源来源和示例图准备由宿主提供。
+  const pip = $('camPip'), video = $('camVideo');
+  let camBusy = false, stream = null, mp = null, epoch = 0, camTimer = null, prevTS = 0;
+  let camController = null, lastProgressPct = 0, cardInset = 0;
   let stableLost = false, candidate = '', held = 0, stable = '', lastSeen = 0, lastSwipe = 0, cooldownFrames = 0, anchor = .5, fx = .5;
   const waveHist = [];
 
   function camText(s) {
-    pressed('camera', camBusy);
-    if (author) pressed('gesture', camBusy);
-    say('camera', s);
-    if (author) say('gesture', s);
+    for (const id of ['camera', 'gesture']) {
+      pressed(id, camBusy);
+      say(id, s);
+    }
+  }
+
+  // 放大时卡片上缘距顶部约 18%。小舞台只收窄取景范围，保留底部操作区。
+  function measurePreview() {
+    cardInset = camBusy && canvas.clientHeight ? max(0, (pip.offsetTop + pip.offsetHeight + 5) / canvas.clientHeight - .18) : 0;
+  }
+  function cameraFraming(place) {
+    if (!cardInset) return place;
+    const scale = max(.5, 1 - cardInset / .62);
+    return (x, y, depth, width, physicalWidth, rotation) =>
+      place(x, .8 + (y - .8) * scale, depth, width * scale, physicalWidth, rotation);
   }
 
   function closeCam() {
     epoch++;
     camBusy = false;
     clearTimeout(camTimer);
+    camController?.abort();
+    camController = null;
     if (stream) {
       stream.getTracks().forEach(t => t.stop());
       stream = null;
     }
-    if (video) {
-      video.pause();
-      video.srcObject = null;
-      video = null;
-    }
+    video.pause();
+    video.srcObject = null;
+    hidden('camPip');
+    hidden('camProgress');
+    $('camProgressBar').style.width = '0%';
+    pip.classList.remove('loading', 'ready', 'detected');
+    $('stage').classList.remove('camera-on');
+    say('camState', '摄像头连接中');
+    cardInset = 0;
     stableLost = false;
     status();
     candidate = stable = '';
-    held = 0;
-    cooldownFrames = 0;
+    held = lastSwipe = cooldownFrames = 0;
     waveHist.length = 0;
     camText('开启手势');
     dock();
   }
 
-  async function handAssets() {
-    if (window.STAR_RING_LOCAL_MP) {
-      return mpFiles.map(f => b64ToBytes(window.STAR_RING_LOCAL_MP[f]).buffer);
-    }
-    if (isFileProto) {
-      await loadLocalScript('./assets/doubao-mediapipe.js');
-      if (window.STAR_RING_LOCAL_MP) {
-        return mpFiles.map(f => b64ToBytes(window.STAR_RING_LOCAL_MP[f]).buffer);
+  async function loadHands(onProgress, signal) {
+    if (mp) return mp;
+    const [lib, js, wasm, task] = await handAssets(onProgress, signal);
+    if (signal.aborted) throw new DOMException('', 'AbortError');
+    onProgress(99, true);
+    const urls = [lib, js, wasm].map((data, i) => URL.createObjectURL(new Blob([data], {
+      type: i === 2 ? 'application/wasm' : 'text/javascript'
+    })));
+    try {
+      const { HandLandmarker } = await import(urls[0]);
+      if (signal.aborted) throw new DOMException('', 'AbortError');
+      handLandmarkerCtor = HandLandmarker;
+      const detector = await HandLandmarker.createFromOptions({
+        wasmLoaderPath: urls[1], wasmBinaryPath: urls[2]
+      }, {
+        baseOptions: { modelAssetBuffer: new Uint8Array(task), delegate: 'CPU' },
+        runningMode: 'VIDEO', numHands: 1,
+        minHandDetectionConfidence: 0.45,
+        minHandPresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45
+      });
+      if (signal.aborted) {
+        detector.close();
+        throw new DOMException('', 'AbortError');
       }
-      throw new Error('缺少本地手势资源');
-    }
-    return Promise.all(mpFiles.map(async file => (await fetchAsset('mediapipe/' + file)).arrayBuffer()));
+      return mp = detector;
+    } finally { urls.forEach(url => URL.revokeObjectURL(url)); }
   }
 
-  async function loadHands() {
-    if (mp) return mp;
-    if (!loading) loading = (async () => {
-      const [lib, js, wasm, task] = await handAssets();
-      const urls = [lib, js, wasm].map((data, i) => URL.createObjectURL(new Blob([data], {
-        type: i === 2 ? 'application/wasm' : 'text/javascript'
-      })));
-      try {
-        const { HandLandmarker } = await import(urls[0]);
-        handLandmarkerCtor = HandLandmarker;
-        return await HandLandmarker.createFromOptions({
-          wasmLoaderPath: urls[1], wasmBinaryPath: urls[2]
-        }, {
-          baseOptions: { modelAssetBuffer: new Uint8Array(task), delegate: 'CPU' },
-          runningMode: 'VIDEO', numHands: 1,
-          minHandDetectionConfidence: 0.57,
-          minHandPresenceConfidence: 0.55,
-          minTrackingConfidence: 0.54
-        });
-      } finally { urls.forEach(url => URL.revokeObjectURL(url)); }
-    })();
-    try { return mp = await loading; }
-    finally { loading = null; }
+  function cameraError(err) {
+    switch (err?.name) {
+      case 'NotAllowedError': case 'PermissionDeniedError':
+        return '相机权限被拒绝，请在浏览器地址栏或系统设置中允许相机权限后重试，或直接滑动点按';
+      case 'NotFoundError': case 'DevicesNotFoundError':
+        return '未检测到可用前置摄像头，请检查设备权限或直接滑动点按';
+      case 'NotReadableError': case 'TrackStartError':
+        return '摄像头正被其他应用占用，请关闭占用后重试，或直接滑动点按';
+      case 'AbortError': case 'TimeoutError':
+        return '手势模型加载超时，请检查当前网络后重试，或直接滑动点按';
+      case 'SecurityError':
+        return '当前环境受限，无法调用摄像头，请使用系统浏览器打开或直接滑动点按';
+      default:
+        return '手势未开启（' + (err?.name || '环境或网络受限') + '），请重试或直接滑动点按';
+    }
+  }
+
+  function cameraMessage(message) {
+    status(message);
+    toast(message);
   }
 
   function suggestBrowser() {
-    status(browserTip);
-    toast(browserTip);
+    cameraMessage(browserTip);
+  }
+
+  function gestureFeedback(text, badge) {
+    say('camState', badge);
+    status(text);
   }
 
   function classify(p, aspect = 4 / 3) {
@@ -552,7 +671,9 @@
 
   function feed(p, now, aspect) {
     if (!p) {
-      if (now - lastSeen > 520) {
+      if (now - lastSeen > 520 && pip.classList.contains('detected')) {
+        pip.classList.remove('detected');
+        say('camState', '等待入镜');
         stable = candidate = '';
         held = 0;
         waveHist.length = 0;
@@ -566,6 +687,10 @@
     }
     lastSeen = now;
     stableLost = true;
+    if (!pip.classList.contains('detected')) {
+      pip.classList.add('detected');
+      if ($('camState').textContent === '等待入镜') gestureFeedback('已检测到手掌 · 张开手掌或握拳', '已检测到手掌');
+    }
     const g = classify(p, aspect);
     const x = 1 - (p[5].x + p[17].x + p[9].x) / 3;
     fx = lerp(fx, x, .42);
@@ -575,7 +700,12 @@
       held = now;
       return;
     }
-    if (!g || now - held < 145) return;
+    if (now - held < 145) return;
+    if (!g) {
+      // 松开捏合后允许再次捏合还原，短暂的分类抖动不算松手。
+      stable = '';
+      return;
+    }
 
     if (stable !== g) {
       stable = g;
@@ -583,27 +713,25 @@
       waveHist.length = 0;
       if (g === 'fist') {
         action(0);
-        status('已握拳聚拢星树 · 张开手掌展开第 1 张');
+        gestureFeedback('握拳聚树 · 张开手掌滑出第 1 张', '握拳聚树');
+      } else if (level === 2 && (g === 'pinch' || g === 'open')) {
+        action(1, selected);
+        lastSwipe = now;
+        gestureFeedback('已还原照片 · 左右挥手切牌 · 握拳聚树', '已还原');
       } else if (g === 'pinch') {
-        action(level === 2 ? 1 : 2, selected);
-        status(level === 2 ? '正在放大特写 · 张开手掌还原 · 握拳聚拢' : '已还原照片 · 左右挥手切下一张');
-      } else if (g === 'open') {
-        if (level === 0) {
-          action(1, 0);
-          lastSwipe = now;
-          status('已张掌滑出第 1 张 · 左右挥手切下一张 · 捏合放大');
-        } else if (level === 2) {
-          action(1, selected);
-          lastSwipe = now;
-          status('已还原 · 左右挥手切牌 · 握拳聚拢');
-        }
+        action(2, selected);
+        gestureFeedback('捏合放大 · 张开手掌还原 · 握拳聚树', '捏合放大');
+      } else if (g === 'open' && level === 0) {
+        action(1, 0);
+        lastSwipe = now;
+        gestureFeedback('已检测到手掌 · 张开滑出第 1 张 · 左右挥手切牌', '张掌展开');
       }
       return;
     }
 
-    // 水平挥手切牌：速度阈值 + 位移阈值 + 820ms/2帧 双重冷却防抖，确保挥一下稳切一张，回手不反弹
+    // 水平挥手切牌：速度阈值 + 位移阈值 + 750ms/2帧 双重冷却防抖，确保挥一下稳切一张，回手不反弹
     if (g === 'open' && level >= 1) {
-      if (now - lastSwipe < 820 || cooldownFrames > 0) {
+      if (now - lastSwipe < 750 || cooldownFrames > 0) {
         if (cooldownFrames > 0) cooldownFrames--;
         anchor = fx = x;
         waveHist.length = 0;
@@ -618,11 +746,11 @@
       if (dtMs >= 80) {
         const dxFast = x - oldest.x;
         const velocity = abs(dxFast) / (dtMs / 1000);
-        if (abs(dxFast) > 0.12 && velocity > 0.34) {
+        if (abs(dxFast) > 0.10 && velocity > 0.28) {
           triggerDir = dxFast > 0 ? 1 : -1;
         }
       }
-      if (!triggerDir && abs(fx - anchor) > 0.125) {
+      if (!triggerDir && abs(fx - anchor) > 0.11) {
         triggerDir = fx > anchor ? 1 : -1;
       }
       if (triggerDir) {
@@ -631,7 +759,8 @@
         waveHist.length = 0;
         lastSwipe = now;
         cooldownFrames = 2;
-        status('挥手星尘切牌 · 第 ' + (selected + 1) + ' / ' + model.photos.length + ' 张 · 捏合放大');
+        const count = (selected + 1) + '/' + model.photos.length;
+        gestureFeedback('挥手切牌 · 第 ' + count + ' 张 · 捏合放大', '挥手 ' + count);
       }
     }
   }
@@ -639,35 +768,81 @@
   async function camera() {
     if (isWeChat) return suggestBrowser();
     if (camBusy) { closeCam(); return; }
-    if (busy || importing || exporting || mode === 'wrapped') return;
-    if (!model.photos.length) { toast('请先添加照片，再开启手势'); return; }
+    if (cameraBlocked()) return;
     if (!navigator.mediaDevices?.getUserMedia) {
-      toast('此浏览器无法调用相机。请直接滑动点按，或在系统浏览器中打开');
-      return;
+      return cameraMessage(!window.isSecureContext
+        ? '当前页面非 HTTPS 安全环境，无法调用相机。请使用 HTTPS 打开或直接滑动点按'
+        : '此浏览器暂不支持调用相机。请直接滑动点按，或在系统浏览器中打开');
     }
     camBusy = true;
     const key = ++epoch;
     camText('关闭手势');
-    action(0);
-    status('正在按需加载本机手势模型 · 不上传、不录音');
     try {
-      const detector = await loadHands();
-      if (key !== epoch) return;
-      const media = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+      // 必须在点击事件的同步调用栈中申请权限，不能先等待图片或模型。
+      const mediaPromise = navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
       });
+      camController = new AbortController();
+      const { signal } = camController;
+      lastProgressPct = 0;
+      hidden('camPip', false);
+      pip.classList.add('loading');
+      $('stage').classList.add('camera-on');
+      gestureFeedback('正在请求摄像头权限 · 仅本机处理，不上传、不录音', '摄像头连接中…');
+      action(0);
+      measurePreview();
+      const demoPromise = prepareCameraPhotos(signal);
+      let media;
+      try { media = await mediaPromise; }
+      catch (err) {
+        if (key !== epoch) return;
+        if (!['OverconstrainedError', 'ConstraintNotSatisfiedError'].includes(err.name)) throw err;
+        media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user' } });
+      }
       if (key !== epoch) { media.getTracks().forEach(t => t.stop()); return; }
       stream = media;
-      video = document.createElement('video');
+      video.srcObject = media;
       video.muted = true;
       video.playsInline = true;
-      video.srcObject = media;
-      media.getVideoTracks()[0].onended = () => { if (key === epoch) closeCam(); };
-      await video.play();
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', 'true');
+      video.setAttribute('x5-playsinline', 'true');
+      media.getVideoTracks()[0].onended = () => {
+        if (key !== epoch) return;
+        closeCam();
+        cameraMessage('摄像头连接已中断，请重新开启手势，或直接滑动点按');
+      };
+
+      function onProgress(pct, initializing = false) {
+        if (key !== epoch || (!initializing && pct <= lastProgressPct && !$('camProgress').hidden)) return;
+        lastProgressPct = pct;
+        $('camProgressBar').style.width = pct + '%';
+        hidden('camProgress', false);
+        if (initializing) gestureFeedback('摄像头已开启 · 正在初始化手势引擎…', '初始化中…');
+        else gestureFeedback('摄像头已开启 · 正在加载手势模型 ' + pct + '%', '加载 ' + pct + '%');
+      }
+
+      // 关闭时同时中止下载。即使底层 WASM 初始化不支持取消，迟到的结果也会被释放。
+      const timeout = new Promise((_, reject) => {
+        camTimer = setTimeout(() => reject(new DOMException('', 'TimeoutError')), 60000);
+      });
+      await Promise.race([video.play(), timeout]);
       if (key !== epoch) return;
+      onProgress(0);
+      const [detector] = await Promise.race([Promise.all([loadHands(onProgress, signal), demoPromise]), timeout]);
+      if (key !== epoch) return;
+      clearTimeout(camTimer);
+      if (!model.photos.length) {
+        closeCam();
+        return cameraMessage('示例图载入失败，请检查网络或添加照片后重试');
+      }
+      lastProgressPct = 100;
+      $('camProgressBar').style.width = '100%';
+      hidden('camProgress');
+      pip.classList.remove('loading');
+      pip.classList.add('ready');
       lastSeen = performance.now();
-      status('请张开手掌，滑出第 1 张照片');
+      gestureFeedback('手势已就绪 · 张开手掌滑出第 1 张照片', '等待入镜');
       function check() {
         if (key !== epoch) return;
         try {
@@ -679,28 +854,28 @@
           camTimer = setTimeout(check, 55);
         } catch {
           closeCam();
-          toast('手势识别已停止，仍可左右滑动和点按');
+          cameraMessage('手势识别已停止，仍可左右滑动和点按');
         }
       }
       check();
-    } catch {
-      if (key === epoch) {
-        closeCam();
-        if (isWeChat) return suggestBrowser();
-        toast('手势未开启。可直接滑动点按，或在系统浏览器中允许相机权限后重试。');
-      }
+    } catch (err) {
+      if (key !== epoch) return;
+      closeCam();
+      cameraMessage(cameraError(err));
     }
   }
   on('camera', camera);
   on('gesture', camera);
   addEventListener('pagehide', () => { closeCam(); silence(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden && camBusy) closeCam(); });
+  // END SHARED CAMERA
 
   window.__starRingTest = {
     getState: () => ({
       mode, level, selected,
       cardsCount: model.photos.length,
       isWeChat, camBusy, webglOk,
+      camPipVisible: !pip.hidden, lastProgressPct, hasCachedMp: !!mpAssetBuffers,
       tier: engine?.tier || 'none',
       useBloom: !!engine?.useBloom,
       swiping: !!swipeAnim
@@ -821,6 +996,7 @@
   });
 
   function fit() {
+    if (camBusy) measurePreview();
     if (busy || !engine) return;
     const clientW = canvas.clientWidth || 360;
     const maxDpr = engine.isMobile ? 1.5 : 2;
@@ -1113,9 +1289,9 @@
   function markEdited() {
     if (links.length) say('linkResult', '草稿已修改。下方链接仍包含之前的内容，请重新生成链接。');
   }
-  function refresh(l = 0, index = 0) {
+  function refresh(l = 0, index = 0, keepCamera = false) {
     markEdited();
-    if (camBusy) closeCam();
+    if (camBusy && !keepCamera) closeCam();
     sync3DPhotos();
     list();
     action(l, index);
@@ -1174,43 +1350,54 @@
     });
   }
 
-  async function demoPhotoBlob(idx) {
+  async function demoPhotoBlob(idx, signal) {
     if (window.STAR_RING_LOCAL_BUNDLE?.demos?.[idx]) {
       return new Blob([b64ToBytes(window.STAR_RING_LOCAL_BUNDLE.demos[idx])], { type: 'image/jpeg' });
     }
-    return (await fetchAsset('demo/demo-' + (idx + 1) + '.jpg')).blob();
+    return (await fetchAsset('demo/demo-' + (idx + 1) + '.jpg', signal)).blob();
   }
 
-  async function addImages(input, replace = false) {
+  async function addImages(input, replace = false, { keepCamera = false, targetLevel = 1, signal } = {}) {
     if (!ready()) return;
     const examples = ['初雪落满窗台的瞬间', '海边金色日落与帆影', '零点夜空里并肩看烟花'];
     const files = input ? Array.from(input.files) : examples;
     if (input) input.value = '';
     const total = min(files.length, replace ? 1 : 6 - model.photos.length);
     if (!total) return;
-    closeCam();
+    if (!keepCamera) closeCam();
     importing = true;
     writeInfo();
+    // 自动导入过程中关闭相机时，不留下只加载了一半的示例图。
+    const added = keepCamera ? [] : model.photos;
     let errors = 0;
     try {
+      // 仅小体积示例图并发读取，用户原图仍逐张压缩，限制手机峰值内存。
+      const demos = input ? null : await Promise.allSettled(examples.slice(0, total).map((_, i) => demoPhotoBlob(i, signal)));
       for (let i = 0; i < total; i++) {
+        if (signal?.aborted) return;
         say('count', '处理中 ' + (i + 1) + ' / ' + total);
         try {
-          const file = input ? files[i] : await demoPhotoBlob(i);
+          if (demos?.[i].status === 'rejected') throw demos[i].reason;
+          const file = input ? files[i] : demos[i].value;
           const photo = await importPhoto(file, replace ? model.photos[replaceIndex].caption : input ? '' : examples[i]);
           if (replace) {
             removePhoto(replaceIndex);
             model.photos.splice(replaceIndex, 0, photo);
           } else {
-            model.photos.push(photo);
+            added.push(photo);
           }
         } catch { errors++; }
       }
-      if (errors) toast(errors + ' 张照片读取失败，请使用 JPG、PNG 或 WebP，单张不超过 55 MB');
+      if (signal?.aborted) return;
+      if (keepCamera) model.photos.push(...added);
+      if (keepCamera && !errors) toast('已自动载入 3 张示例图体验手势');
+      else if (keepCamera && errors) toast('部分示例图读取失败，请检查网络或自行添加照片');
+      else if (errors) toast(errors + ' 张照片读取失败，请使用 JPG、PNG 或 WebP，单张不超过 55 MB');
       else if (files.length > total) toast('最多添加 6 张照片，已保留前 6 张');
     } finally {
+      if (keepCamera && signal?.aborted) added.forEach(photo => URL.revokeObjectURL(photo.src));
       importing = false;
-      refresh(model.photos.length ? 1 : 0, replace ? replaceIndex : 0);
+      refresh(model.photos.length ? targetLevel : 0, replace ? replaceIndex : 0, keepCamera);
     }
   }
 
@@ -1273,7 +1460,7 @@
 
   async function request(url, options = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 60000);
+    const timer = setTimeout(() => controller.abort(), 25000);
     try {
       const response = await fetch(url, {
         ...options, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
@@ -1359,8 +1546,14 @@
       renderLinks();
       say('linkResult', '链接已生成，请只发给收礼人。');
     } catch (error) {
-      say('linkResult', error.status === 429 ? '生成次数已达上限，请稍后重试。' : error.status === 413 ? tooLarge :
-        '暂时无法生成链接，请检查网络后再试，或下载离线礼物。');
+      let message = '暂时无法生成链接，请检查网络后再试，或下载离线礼物。';
+      if (error.status === 429) message = '生成次数已达上限，请稍后重试。';
+      else if (error.status === 413) message = tooLarge;
+      else if (error.status === 415 || error.status === 400) message = '密文格式校验未通过，请刷新页面后重试，或下载离线礼物。';
+      else if (error.status === 403) message = '当前来源未获存储服务授权，请检查配置，或下载离线礼物。';
+      else if (error.status >= 500) message = '加密存储服务暂时繁忙（HTTP ' + error.status + '），请稍后重试，或下载离线礼物。';
+      else if (error.name === 'AbortError' || !error.status) message = '连接加密服务超时或当前网络受限，请稍后重试，或下载离线礼物。';
+      say('linkResult', message);
     } finally { $('createLink').disabled = exporting = false; }
   }
   async function copyLink() {
@@ -1455,7 +1648,11 @@
     let cipher;
     try { cipher = await request(giftAPI(base, id)); }
     catch (error) {
-      return showError([404, 410].includes(error.status) ? expired : '暂时无法读取礼物，请检查网络后刷新重试。');
+      if ([404, 410].includes(error.status)) return showError(expired);
+      if (error.name === 'AbortError' || !error.status) {
+        return showError('连接加密服务超时或当前网络受限，请检查网络后刷新重试，或向制作人索取离线礼物。');
+      }
+      return showError('暂时无法读取礼物（HTTP ' + error.status + '），请稍后刷新重试。');
     }
     try {
       const gift = await crypto.decryptGift(cipher, key);

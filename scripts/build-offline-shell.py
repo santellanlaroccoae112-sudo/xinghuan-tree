@@ -109,10 +109,10 @@ RECEIVER_JS = r"""
     say('live', s); hidden('live', !s);
   }
 
-  const hasMP = () => {
+  const hasMP = (() => {
     const raw = ($('landmarks')?.textContent || '').trim();
     return raw.length > 100 && raw.includes('.') && !raw.startsWith('__');
-  };
+  })();
 
   function dock() {
     const wrapped = mode === 'wrapped';
@@ -120,7 +120,7 @@ RECEIVER_JS = r"""
     hidden('reform', wrapped);
     hidden('unwrap', !wrapped);
     hidden('dock', wrapped || (!n && !hasLetter));
-    hidden('camera', wrapped || !n || !hasMP());
+    hidden('camera', wrapped || !n || !hasMP);
     hidden('hint', wrapped || !n);
     hidden('selected', wrapped || !level || !n);
     say('selected', '第 ' + (selected + 1) + ' / ' + n + ' 张');
@@ -177,112 +177,19 @@ RECEIVER_JS = r"""
     dock(); music();
   }
 
-  // 离线 MediaPipe 手势（仅当完整手势版嵌入了模型且用户点击「开启手势」时启用）
-  let camBusy = false, stream = null, mp = null, epoch = 0, camTimer = null, video = null, prevTS = 0;
-  let stableLost = false, candidate = '', held = 0, stable = '', lastSeen = 0, lastSwipe = 0, cooldownFrames = 0, anchor = .5, fx = .5;
-  const waveHist = [];
-
-  function closeCam() {
-    epoch++; camBusy = false; clearTimeout(camTimer);
-    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-    if (video) { video.pause(); video.srcObject = null; video = null; }
-    stableLost = false; status(); candidate = stable = ''; held = 0; waveHist.length = 0;
-    pressed('camera', false); say('camera', '开启手势'); dock();
+  // 完整离线版直接读取内嵌字节，不发起任何模型网络请求。
+  let handLandmarkerCtor = null;
+  function cameraBlocked() {
+    return mode === 'wrapped' || !model.photos.length || !hasMP;
   }
-  async function loadEmbeddedHands() {
-    if (mp) return mp;
-    const parts = ($('landmarks')?.textContent || '').trim().split('.');
-    if (parts.length !== 4) throw new Error('no model');
-    const bufs = parts.map(p => b64ToBytes(p));
-    const urls = bufs.slice(0, 3).map((d, i) => URL.createObjectURL(new Blob([d], { type: i === 2 ? 'application/wasm' : 'text/javascript' })));
-    try {
-      const { HandLandmarker } = await import(urls[0]);
-      mp = await HandLandmarker.createFromOptions({ wasmLoaderPath: urls[1], wasmBinaryPath: urls[2] }, {
-        baseOptions: { modelAssetBuffer: bufs[3], delegate: 'CPU' },
-        runningMode: 'VIDEO', numHands: 1, minHandDetectionConfidence: 0.57, minHandPresenceConfidence: 0.55, minTrackingConfidence: 0.54
-      });
-      return mp;
-    } finally { urls.forEach(u => URL.revokeObjectURL(u)); }
+  function prepareCameraPhotos() {}
+  function loadEmbeddedHands() {
+    const parts = $('landmarks').textContent.trim().split('.');
+    if (parts.length !== 4) throw new Error('缺少手势模型');
+    return parts.map(p => b64ToBytes(p).buffer);
   }
-  function classify(p, aspect = 4 / 3) {
-    const d = (a, b) => hypot((p[a].x - p[b].x) * aspect, p[a].y - p[b].y);
-    const span = max(.0001, (d(0, 9) + d(5, 17)) * .5);
-    const long = [8, 12, 16, 20].filter(i => d(i, 0) > 1.17 * d(i - 2, 0) && d(i, i - 3) > .58 * span).length;
-    if (long < 1 && [8, 12, 16, 20].every(i => d(i, 0) < 1.32 * span)) return 'fist';
-    if (d(4, 8) / span < (stable === 'pinch' ? .41 : .30)) return 'pinch';
-    if (long >= 3) return 'open';
-    return '';
-  }
-  function feed(p, now, aspect) {
-    if (!p) {
-      if (now - lastSeen > 520) { stable = candidate = ''; held = 0; waveHist.length = 0; status('将手掌放在画面中央 · 也可直接滑动点按'); }
-      if (now - lastSeen > 2600 && level && stableLost) { stableLost = false; action(0); }
-      return;
-    }
-    lastSeen = now; stableLost = true;
-    const g = classify(p, aspect), x = 1 - (p[5].x + p[17].x + p[9].x) / 3;
-    fx = lerp(fx, x, .42);
-    if (g !== candidate) { candidate = g; held = now; return; }
-    if (!g || now - held < 145) return;
-    if (stable !== g) {
-      stable = g; anchor = fx = x; waveHist.length = 0;
-      if (g === 'fist') { action(0); status('已握拳聚拢星树 · 张开手掌展开第 1 张'); }
-      else if (g === 'pinch') { action(level === 2 ? 1 : 2, selected); status('正在放大特写 · 张开手掌还原 · 握拳聚拢'); }
-      else if (g === 'open') {
-        if (level === 0) { action(1, 0); lastSwipe = now; status('已张掌滑出第 1 张 · 左右挥手切下一张'); }
-        else if (level === 2) { action(1, selected); lastSwipe = now; status('已还原 · 左右挥手切牌 · 握拳聚拢'); }
-      }
-      return;
-    }
-    if (g === 'open' && level >= 1) {
-      if (now - lastSwipe < 820 || cooldownFrames > 0) { if (cooldownFrames > 0) cooldownFrames--; anchor = fx = x; waveHist.length = 0; return; }
-      waveHist.push({ x, t: now });
-      while (waveHist.length > 1 && now - waveHist[0].t > 420) waveHist.shift();
-      let dir = 0;
-      const dtMs = now - waveHist[0].t;
-      if (dtMs >= 80) {
-        const dxFast = x - waveHist[0].x;
-        if (abs(dxFast) > 0.12 && abs(dxFast) / (dtMs / 1000) > 0.34) dir = dxFast > 0 ? 1 : -1;
-      }
-      if (!dir && abs(fx - anchor) > 0.125) dir = fx > anchor ? 1 : -1;
-      if (dir) { flip(dir); anchor = fx = x; waveHist.length = 0; lastSwipe = now; cooldownFrames = 2; status('挥手星尘切牌 · 第 ' + (selected + 1) + ' / ' + model.photos.length + ' 张'); }
-    }
-  }
-  async function camera() {
-    if (isWeChat) { status(browserTip); toast(browserTip); return; }
-    if (camBusy) { closeCam(); return; }
-    if (mode === 'wrapped' || !model.photos.length || !hasMP()) return;
-    if (!navigator.mediaDevices?.getUserMedia) { toast('此浏览器无法调用相机，请直接滑动点按'); return; }
-    camBusy = true; const key = ++epoch;
-    pressed('camera', true); say('camera', '关闭手势'); action(0);
-    status('正在加载本地手势模型 · 仅本机处理，不收音');
-    try {
-      const detector = await loadEmbeddedHands();
-      if (key !== epoch) return;
-      const media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } });
-      if (key !== epoch) { media.getTracks().forEach(t => t.stop()); return; }
-      stream = media; video = document.createElement('video'); video.muted = true; video.playsInline = true; video.srcObject = media;
-      media.getVideoTracks()[0].onended = () => { if (key === epoch) closeCam(); };
-      await video.play();
-      if (key !== epoch) return;
-      lastSeen = performance.now();
-      status('请张开手掌，滑出第 1 张照片');
-      function check() {
-        if (key !== epoch) return;
-        try {
-          if (video.readyState >= 2) {
-            prevTS = max(prevTS + 1, performance.now());
-            const r = detector.detectForVideo(video, prevTS);
-            feed(r.landmarks[0], prevTS, (video.videoWidth || 640) / (video.videoHeight || 480));
-          }
-          camTimer = setTimeout(check, 55);
-        } catch { closeCam(); toast('手势识别已停止，仍可滑动和点按'); }
-      }
-      check();
-    } catch {
-      if (key === epoch) { closeCam(); toast('手势未开启，可直接滑动点按，或允许相机权限后重试'); }
-    }
-  }
+  const handAssets = loadEmbeddedHands;
+  // SHARED CAMERA
 
   function openLetter() {
     if (mode === 'wrapped') return;
@@ -303,7 +210,6 @@ RECEIVER_JS = r"""
 
   on('unwrap', reveal);
   on('reform', () => { closeCam(); mode = 'manual'; level = selected = opened = zoom = cardEnter = cardExit = shockwave = shootingStar = 0; ignite = 0; swipeAnim = soloTrail = null; start = performance.now(); dock(); music(); });
-  on('camera', camera);
   on('mute', () => { muted = !muted; pressed('mute', muted); say('mute', muted ? '开启音乐' : '静音'); if (muted) silence(); else music(); });
   on('show', () => action(level === 2 ? 1 : level === 1 ? 2 : 1));
   on('prev', () => flip(-1));
@@ -331,9 +237,9 @@ RECEIVER_JS = r"""
     if (e.key === 'Escape') action(0);
     if (e.key === 'Enter') { if (mode === 'wrapped') reveal(); else if (model.photos.length) action(level === 2 ? 1 : 2); else openLetter(); }
   });
-  addEventListener('pagehide', () => { closeCam(); silence(); });
 
   function fit() {
+    if (camBusy) measurePreview();
     if (!engine) return;
     const cw = canvas.clientWidth || 360;
     const maxDpr = engine.isMobile ? 1.5 : 2;
@@ -382,7 +288,7 @@ RECEIVER_JS = r"""
     const target = [0, lerp(-.18, .10, b), 0];
     let cardsState = [];
     if (n > 0 && (level > 0 || cardExit > 0)) {
-      const place = window.StarRing3D.computeFraming(eye, target, aspect, 46);
+      const place = cameraFraming(window.StarRing3D.computeFraming(eye, target, aspect, 46));
       const deckParams = swipeAnim
         ? { activeIndex: swipeAnim.from, nextIndex: swipeAnim.to, transition: swipeAnim.progress, enterProgress: 1, exitProgress: 0, direction: swipeAnim.direction, time: s, zoomBoost: z, cardCount: n }
         : { activeIndex: level > 0 ? selected : lastGatheredIndex, nextIndex: level > 0 ? selected : lastGatheredIndex, transition: 0, enterProgress: level > 0 ? cardEnter : 1, exitProgress: level > 0 ? 0 : cardExit, direction: 1, time: s, zoomBoost: z, cardCount: n };
@@ -444,6 +350,11 @@ RECEIVER_JS = r"""
 
 def build():
     css = STYLES_CSS.read_text(encoding="utf-8")
+    app = (ROOT / "app.js").read_text(encoding="utf-8")
+    # 与在线版共用相机生命周期、模型初始化、反馈文案和手势阈值。
+    start = app.index("  // BEGIN SHARED CAMERA")
+    end = app.index("  // END SHARED CAMERA", start)
+    receiver = RECEIVER_JS.replace("  // SHARED CAMERA", app[start:end])
     engine_code = ENGINE_JS.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
     html = f"""<!doctype html>
 <html lang="zh-CN">
@@ -470,6 +381,11 @@ def build():
         <button id="reform" hidden>重播成形</button>
         <button id="camera" hidden aria-pressed="false">开启手势</button>
         <button id="mute" aria-label="音乐开关">静音</button>
+      </div>
+      <div id="camPip" hidden aria-label="手势摄像头预览">
+        <video id="camVideo" autoplay playsinline muted></video>
+        <div id="camBadge"><i class="cam-dot" aria-hidden="true"></i><span id="camState">摄像头连接中</span></div>
+        <div id="camProgress" hidden><div id="camProgressBar"></div></div>
       </div>
       <button id="unwrap" hidden>✉ 拆开礼物</button>
       <div id="dock" hidden>
@@ -500,7 +416,7 @@ def build():
 {engine_code}
   </script>
   <script>
-{RECEIVER_JS}
+{receiver}
   </script>
 </body>
 </html>

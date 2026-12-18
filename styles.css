@@ -170,6 +170,52 @@ main {
   z-index: 5;
 }
 #topBar { top: max(2%, var(--top)); justify-content: space-between; }
+#camPip {
+  position: absolute;
+  top: calc(2% + 50px);
+  right: 10px;
+  z-index: 6;
+  width: clamp(82px, 24%, 116px);
+  aspect-ratio: 4 / 3;
+  pointer-events: none;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(6, 9, 18, 0.9);
+  border: 1px solid rgba(245, 212, 140, 0.52);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 236, 190, 0.14) inset;
+}
+/* 工坊页眉和收礼页 main 已留出安全区，避免在舞台内部再次叠加。 */
+#stage.camera-on #topBar { top: 2%; }
+#camVideo { width: 100%; height: 100%; object-fit: cover; display: block; transform: scaleX(-1); }
+#camBadge {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 3px 6px;
+  font-size: 10px;
+  line-height: 1.3;
+  color: #ffefc8;
+  background: linear-gradient(transparent, rgba(5, 7, 14, 0.88) 45%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#camState { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cam-dot {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  color: #f5c45e;
+  background: currentColor;
+  box-shadow: 0 0 7px currentColor;
+}
+@keyframes camPulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: no-preference) {
+  #camPip.loading .cam-dot { animation: camPulse 1.3s ease-in-out infinite; }
+}
+#camPip.ready .cam-dot, #camPip.detected .cam-dot { color: #6ee7b7; }
+#camPip.detected { border-color: #6ee7b7; }
+#camProgress { position: absolute; inset: auto 0 0; height: 2.5px; background: #ffffff24; }
+#camProgressBar { width: 0; height: 100%; background: linear-gradient(90deg, #e5b760, #fff0c2); }
 #dock { bottom: max(2.2%, var(--bottom)); }
 #stage button, #exit {
   pointer-events: auto;
@@ -243,6 +289,12 @@ main {
   font-family: var(--serif);
 }
 .zoomed #selected { top: 11.4%; }
+.camera-on #selected {
+  top: max(15.6%, calc(2% + 50px));
+  left: min(50%, calc(100% - clamp(82px, 24%, 116px) - 68px));
+  padding-inline: 9px;
+}
+.zoomed .camera-on #selected { top: max(11.4%, calc(2% + 50px)); }
 #stageNote { bottom: 3.5%; background: transparent; border-color: transparent; letter-spacing: 2px; color: #e2cfa4; }
 #stageNote span { color: var(--gold); }
 .writer #hint { display: none; }

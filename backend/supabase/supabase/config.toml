@@ -1,0 +1,4 @@
+project_id = "xinghuan-tree-gifts"
+
+[functions.gifts]
+verify_jwt = false

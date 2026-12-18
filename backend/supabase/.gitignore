@@ -1,0 +1,5 @@
+# CLI 本地关联信息与开发环境变量
+supabase/.temp/
+supabase/.branches/
+.env
+.env.*
