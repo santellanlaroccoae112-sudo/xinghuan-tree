@@ -1,0 +1,11 @@
+name = "xinghuan-tree-gifts"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[vars]
+ALLOWED_ORIGINS = "https://santellanlaroccoae112-sudo.github.io"
+
+# 首次使用新版 Wrangler 部署时自动创建命名空间，已有空间可在此填写 id。
+[[kv_namespaces]]
+binding = "GIFTS_KV"

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:* blob: data:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="theme-color" content="#100e29">
+  <title>星环引力 · 星树礼物工坊</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body class="writer">
+  <script src="./config.js"></script>
+  <section id="giftLoading" class="overlay" role="status"><div><i class="star">✦</i>正在安全拆封礼物…</div></section>
+  <section id="giftError" class="overlay" role="alert" hidden>
+    <div><i class="star">✧</i><p id="errorText"></p><a id="goWorkshop" href="./">前往空白工坊自己做一份</a></div>
+  </section>
+  <header class="author">
+    <h1><svg viewBox="0 0 54 54" aria-hidden="true">
+      <circle cx="27" cy="27" r="18" fill="none" stroke="currentColor" stroke-width="1.2"/>
+      <ellipse cx="27" cy="27" rx="28" ry="7" transform="rotate(-32 27 27)" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path fill="currentColor" d="M26 11 Q26 24 38 26 Q27 27 26 41 Q25 28 14 26 Q25 25 26 11 M44 1 L46 7 51 9 46 11 44 16 42 11 37 9 42 7Z"/>
+    </svg>星环引力<span>礼物工坊</span></h1>
+    <div class="row">
+      <button id="guide">使用指南</button>
+      <a id="repo" target="_blank" rel="noopener noreferrer" aria-label="GitHub 源码">GitHub ↗</a>
+    </div>
+  </header>
+  <main>
+    <section id="stage" aria-label="礼物预览">
+      <canvas id="night" width="1080" height="1920" aria-label="轻点拆开，左右滑动选图，轻点照片放大，下滑聚拢"></canvas>
+      <div id="topBar">
+        <button id="reform" hidden>重播成形</button>
+        <button id="gesture" class="author" aria-pressed="false">开启手势</button>
+        <button id="camera" hidden aria-pressed="false">开启手势</button>
+        <button id="mute" aria-label="音乐开关">静音</button>
+      </div>
+      <button id="unwrap" hidden>✉ 拆开礼物</button>
+      <div id="dock" hidden>
+        <button id="prev" aria-label="上一张">‹</button>
+        <button id="show">看照片</button>
+        <button id="next" aria-label="下一张">›</button>
+        <button id="fold">聚拢</button>
+        <button id="letterBtn">读信</button>
+      </div>
+      <div id="live" role="status" hidden></div>
+      <div id="hint" hidden>轻点放大 · 左右选图 · 下滑聚拢</div>
+      <div id="selected" role="status" hidden></div>
+      <div class="author" id="stageNote"><span>✧</span> 实时预览 <span>✧</span></div>
+    </section>
+
+    <section id="tools" class="author" aria-label="制作礼物">
+      <nav aria-label="制作步骤">
+        <button id="write" aria-pressed="true"><b>01</b>制作礼物</button>
+        <button id="send" aria-pressed="false"><b>02</b>选择送法</button>
+      </nav>
+      <section id="form">
+        <div class="pair">
+          <label>送给谁<input id="to" maxlength="40" placeholder="收礼人的称呼" autocomplete="off"></label>
+          <label>你的署名<input id="from" maxlength="40" placeholder="你的名字" autocomplete="off"></label>
+        </div>
+        <label>一句祝福<input id="title" maxlength="70" placeholder="写在星树上方，拆开就能看见" autocomplete="off"></label>
+        <div>
+          <div class="apart">
+            <h2>挂上照片 <small id="count" role="status">0 / 6</small></h2>
+            <button id="loadDemo">填入示例图体验</button>
+          </div>
+          <button id="add">
+            <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 5H6Q3 5 3 8V24Q3 27 6 27H23Q26 27 26 24V16M21 8H31M26 3V13M3 23L11 15 17 21 21 17 26 22"/><circle cx="10" cy="11" r="2"/>
+            </svg>
+            添加照片 <small>建议 3–4 张，最多 6 张</small>
+          </button>
+          <input id="files" type="file" accept="image/*" multiple hidden>
+          <input id="replace" type="file" accept="image/*" hidden>
+          <div id="photoList"></div>
+          <div class="apart"><button id="scatter" hidden>散开照片</button><button id="clear" hidden>移除全部</button></div>
+        </div>
+        <label>藏一封信<textarea id="letterText" rows="3" placeholder="想说的话，留在这里…" autocomplete="off"></textarea></label>
+        <p class="privacy">隐私说明：只有你点击「生成加密礼物链接」时，照片与信才会在浏览器用 AES-GCM 加密并仅上传密文；解密密钥只保留在链接 # 后不发往服务器，密文默认 30 天自动过期，也可随时撤销。</p>
+      </section>
+
+      <section id="delivery" hidden>
+        <div><h2 id="recipient"></h2><p id="info"></p></div>
+        <p class="privacy">隐私说明：只有你点击「生成加密礼物链接」时，照片与信才会在浏览器用 AES-GCM 加密并仅上传密文；解密密钥只保留在链接 # 后不发往服务器，密文默认 30 天自动过期，也可随时撤销。</p>
+        <button class="primary" id="createLink">生成加密礼物链接</button>
+        <p id="linkResult" role="status"></p>
+        <div id="linkBox" hidden>
+          <label>复制完整链接，包含 # 后的密钥<input id="shareUrl" readonly autocomplete="off"></label>
+          <div class="apart"><button id="copyLink">复制链接</button><button id="deleteGift">撤销礼物</button></div>
+          <p id="expiry"></p>
+        </div>
+        <div id="previousLinks"></div>
+        <h3>离线文件</h3>
+        <p>把单个 HTML 发给对方，用浏览器打开即可。文件没有加密，请只发给收礼人。大小随照片而变。</p>
+        <button id="giveLight">下载轻量离线礼物 HTML（约 1 MB，手机/电脑触摸查看）</button>
+        <button id="give">下载完整手势离线礼物 HTML（约 24 MB，电脑 Chrome 离线手势）</button>
+        <p id="result" role="status"></p>
+        <div class="pair"><button id="movie">导出短片</button><button id="picture">保存贺卡</button></div>
+        <p id="compat"></p>
+      </section>
+      <div id="actions">
+        <button id="preview">预览收礼</button>
+        <button class="primary" id="advance">下一步 · 送出</button>
+      </div>
+    </section>
+    <button id="exit" hidden>返回编辑</button>
+  </main>
+  <dialog id="help" aria-labelledby="helpTitle">
+    <h2 id="helpTitle">让星环托起一份礼物</h2>
+    <h3>01　制作</h3>
+    <p>写下称呼、祝福或信，选择照片并加上寄语。用示例图也能体验。刷新或离开页面将清空草稿。</p>
+    <h3>02　拆开</h3>
+    <p>先预览收礼。点击照片放大，左右滑动切换，下滑聚拢，点「读信」打开信笺。也可用方向键、回车键和 Esc。</p>
+    <p>有照片时可点「开启手势」。摄像头仅在本机识别，不收音、不保存画面。张掌散开、左右移动选图、捏合放大、握拳聚拢。微信内请用触摸操作。</p>
+    <h3>03　送出</h3>
+    <p>分享完整加密链接或下载离线礼物。下载的贺卡和短片仅供观看。</p>
+    <a id="doubao" target="_blank" rel="noopener noreferrer">下载豆包「工作」桌面版工坊 ZIP ↗</a>
+    <button class="primary" id="closeHelp">知道了</button>
+  </dialog>
+  <dialog id="letter" aria-labelledby="dear">
+    <h2 id="dear"></h2><p id="words"></p><p id="signed"></p>
+    <div class="pair"><button id="again">再看一次</button><button id="back">回到树下</button></div>
+    <a id="makeOne" href="./">我也想做一份</a>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <script src="./crypto.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
