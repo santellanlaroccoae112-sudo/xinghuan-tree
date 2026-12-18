@@ -184,7 +184,7 @@ main {
   top: calc(2% + 50px);
   right: 10px;
   z-index: 6;
-  width: clamp(82px, 24%, 116px);
+  width: clamp(94px, 27%, 118px);
   aspect-ratio: 4 / 3;
   pointer-events: none;
   border-radius: 14px;
@@ -199,7 +199,7 @@ main {
 #camBadge {
   position: absolute;
   inset: auto 0 0;
-  padding: 3px 6px;
+  padding: 3px 6px 5px;
   font-size: 10px;
   line-height: 1.3;
   color: #ffefc8;
@@ -300,7 +300,7 @@ main {
 .zoomed #selected { top: 11.4%; }
 .camera-on #selected {
   top: max(15.6%, calc(2% + 50px));
-  left: min(50%, calc(100% - clamp(82px, 24%, 116px) - 68px));
+  left: min(50%, calc(100% - clamp(94px, 27%, 118px) - 68px));
   padding-inline: 9px;
 }
 .zoomed .camera-on #selected { top: max(11.4%, calc(2% + 50px)); }
@@ -5534,6 +5534,7 @@ void main(){
   // 此段也由离线模板构建脚本内联。仅手势资源来源和示例图准备由宿主提供。
   const pip = $('camPip'), video = $('camVideo');
   let camBusy = false, stream = null, mp = null, epoch = 0, camTimer = null, prevTS = 0;
+  let gestureEngine = 'none';
   let camController = null, lastProgressPct = 0, cardInset = 0;
   let stableLost = false, candidate = '', held = 0, stable = '', lastSeen = 0, lastSwipe = 0, cooldownFrames = 0, anchor = .5, fx = .5;
   const waveHist = [];
@@ -5559,6 +5560,7 @@ void main(){
   function closeCam() {
     epoch++;
     camBusy = false;
+    gestureEngine = 'none';
     clearTimeout(camTimer);
     camController?.abort();
     camController = null;
@@ -5589,7 +5591,7 @@ void main(){
     const [lib, js, wasm, task] = await handAssets(onProgress, signal, onActivity);
     if (signal.aborted) throw new DOMException('', 'AbortError');
     onActivity();
-    onProgress(99, true);
+    onProgress(99);
     const urls = [lib, js, wasm].map((data, i) => URL.createObjectURL(new Blob([data], {
       type: i === 2 ? 'application/wasm' : 'text/javascript'
     })));
@@ -5623,7 +5625,7 @@ void main(){
       case 'NotReadableError': case 'TrackStartError':
         return '摄像头正被其他应用占用，请关闭占用后重试，或直接滑动点按';
       case 'AbortError': case 'TimeoutError':
-        return '手势模型加载超时，请检查当前网络后重试，或直接滑动点按';
+        return '摄像头启动中断或超时，请重试或直接滑动点按';
       case 'SecurityError':
         return '当前环境受限，无法调用摄像头，请使用系统浏览器打开或直接滑动点按';
       default:
@@ -5751,7 +5753,165 @@ void main(){
     }
   }
 
-  async function camera() {
+  function startInstantWave(key) {
+    gestureEngine = 'instant';
+    pip.classList.remove('loading', 'detected');
+    pip.classList.add('ready');
+    gestureFeedback('摄像头已开启 · 左右挥手展图与切牌 · 底部按钮可直接点按', '挥手已就绪');
+
+    const surface = document.createElement('canvas');
+    surface.width = 64;
+    surface.height = 48;
+    const ctx = surface.getContext('2d', { willReadFrequently: true });
+    const prevLuma = new Uint8Array(64 * 48);
+    let seeded = false, lastMotionSwipe = -Infinity;
+    // 350ms 窗口最多有 6 个采样点，循环复用，额外留一个位置给计时误差。
+    const samples = Array.from({ length: 7 }, () => ({ x: 0, t: 0 }));
+    const motionHist = [];
+    let nextSample = 0;
+
+    function sampleFrame(now) {
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      let pixels;
+      try {
+        ctx.drawImage(video, 0, 0, 64, 48);
+        pixels = ctx.getImageData(0, 0, 64, 48).data;
+      } catch {
+        // 移动端切换视频尺寸时，下一帧重新建立亮度基准。
+        seeded = false;
+        motionHist.length = 0;
+        return;
+      }
+      let changed = 0, sumX = 0;
+      for (let p = 0, i = 0; p < prevLuma.length; p++, i += 4) {
+        const luma = (pixels[i] * 77 + pixels[i + 1] * 150 + pixels[i + 2] * 29) >> 8;
+        if (abs(luma - prevLuma[p]) > 24) {
+          changed++;
+          sumX += 1 - ((p % 64) + .5) / 64;
+        }
+        prevLuma[p] = luma;
+      }
+      if (!seeded) { seeded = true; return; }
+      const ratio = changed / prevLuma.length;
+      if (ratio < .025 || ratio > .48) return;
+
+      const cx = sumX / changed;
+      const sample = samples[nextSample];
+      nextSample = (nextSample + 1) % samples.length;
+      sample.x = cx;
+      sample.t = now;
+      motionHist.push(sample);
+      if (now - lastMotionSwipe < 850 || motionHist.length < 2 || now - motionHist[0].t < 60) return;
+      const dx = cx - motionHist[0].x;
+      if (abs(dx) <= .14) return;
+      let totalAbsStep = 0;
+      for (let i = 1; i < motionHist.length; i++) {
+        totalAbsStep += abs(motionHist[i].x - motionHist[i - 1].x);
+      }
+      if (abs(dx) / totalAbsStep < .65) return;
+
+      const dir = dx > 0 ? 1 : -1;
+      lastMotionSwipe = now;
+      motionHist.length = 0;
+      pip.classList.add('detected');
+      if (!model.photos.length) return;
+      if (level === 0) {
+        action(1, 0);
+        gestureFeedback('挥手展开第 1 张 · 左右挥手切牌 · 放大/聚树可点按', '挥手展开');
+      } else {
+        flip(dir);
+        const count = (selected + 1) + '/' + model.photos.length;
+        gestureFeedback('即时挥手切牌 · 第 ' + count + ' 张', '挥手 ' + count);
+      }
+    }
+
+    function check() {
+      if (key !== epoch || gestureEngine !== 'instant') return;
+      const now = performance.now();
+      while (motionHist.length && now - motionHist[0].t > 350) motionHist.shift();
+      if (lastMotionSwipe !== -Infinity && now - lastMotionSwipe > 600) {
+        pip.classList.remove('detected');
+        if (now - lastMotionSwipe > 900) {
+          say('camState', '挥手已就绪');
+          lastMotionSwipe = -Infinity;
+        }
+      }
+      sampleFrame(now);
+      camTimer = setTimeout(check, 65);
+    }
+    if (ctx) check();
+  }
+
+  async function upgradeGestures(key, cameraSignal) {
+    // 模型超时只取消下载，不中断摄像头或并行载入的示例图。
+    const download = new AbortController();
+    const { signal } = download;
+    const cancel = () => download.abort();
+    cameraSignal.addEventListener('abort', cancel, { once: true });
+    const aborted = new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('', 'AbortError')), { once: true });
+    });
+    const hardTimer = setTimeout(cancel, 180000);
+    let idleTimer;
+    function touchTimeout() {
+      if (key !== epoch || signal.aborted || gestureEngine !== 'instant') return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(cancel, 45000);
+    }
+    function onProgress(pct) {
+      if (key !== epoch || signal.aborted || gestureEngine !== 'instant') return;
+      if (pct <= lastProgressPct && !$('camProgress').hidden) return;
+      lastProgressPct = pct;
+      $('camProgressBar').style.width = pct + '%';
+      hidden('camProgress', false);
+    }
+
+    let detector;
+    try {
+      touchTimeout();
+      onProgress(0);
+      detector = await Promise.race([loadHands(onProgress, signal, touchTimeout), aborted]);
+    } catch {
+      cancel();
+      if (key !== epoch) return;
+      hidden('camProgress');
+      gestureFeedback('即时挥手可用 · 放大/聚树可直接点按', '挥手已就绪');
+      return;
+    } finally {
+      clearTimeout(idleTimer);
+      clearTimeout(hardTimer);
+      cameraSignal.removeEventListener('abort', cancel);
+    }
+    if (key !== epoch) return;
+    clearTimeout(camTimer);
+    gestureEngine = 'mediapipe';
+    pip.classList.remove('detected');
+    lastProgressPct = 100;
+    $('camProgressBar').style.width = '100%';
+    hidden('camProgress');
+    lastSeen = lastSwipe = performance.now();
+    gestureFeedback('精准手势就绪 · 张掌展图 · 挥手切牌 · 捏合放大 · 握拳聚树', '精准手势就绪');
+
+    function check() {
+      if (key !== epoch || gestureEngine !== 'mediapipe') return;
+      try {
+        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+          prevTS = max(prevTS + 1, performance.now());
+          const r = detector.detectForVideo(video, prevTS);
+          if (model.photos.length) feed(r.landmarks[0], prevTS, video.videoWidth / video.videoHeight);
+        }
+        camTimer = setTimeout(check, 55);
+      } catch {
+        // 运行中识别器异常也保留当前视频流，退回即时挥手。
+        mp = null;
+        try { detector.close(); } catch {}
+        startInstantWave(key);
+      }
+    }
+    check();
+  }
+
+  function toggleCamera() {
     if (isWeChat) return suggestBrowser();
     if (camBusy) { closeCam(); return; }
     if (cameraBlocked()) return;
@@ -5761,114 +5921,71 @@ void main(){
         : '此浏览器暂不支持调用相机。请直接滑动点按，或在系统浏览器中打开');
     }
     camBusy = true;
-    const key = ++epoch;
     camText('关闭手势');
-    try {
-      // 必须在点击事件的同步调用栈中申请权限，不能先等待图片或模型。
-      const mediaPromise = navigator.mediaDevices.getUserMedia({
-        audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
-      });
-      camController = new AbortController();
-      const { signal } = camController;
-      lastProgressPct = 0;
-      hidden('camPip', false);
-      pip.classList.add('loading');
-      $('stage').classList.add('camera-on');
-      gestureFeedback('正在请求摄像头权限 · 仅本机处理，不上传、不录音', '摄像头连接中…');
-      action(0);
-      measurePreview();
-      const demoPromise = prepareCameraPhotos(signal);
-      let media;
-      try { media = await mediaPromise; }
-      catch (err) {
-        if (key !== epoch) return;
-        if (!['OverconstrainedError', 'ConstraintNotSatisfiedError'].includes(err.name)) throw err;
-        media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user' } });
-      }
-      if (key !== epoch) { media.getTracks().forEach(t => t.stop()); return; }
-      stream = media;
-      video.autoplay = true;
-      video.muted = true;
-      video.playsInline = true;
-      video.setAttribute('autoplay', '');
-      video.setAttribute('muted', '');
-      video.setAttribute('playsinline', '');
-      video.setAttribute('webkit-playsinline', '');
-      video.setAttribute('x5-playsinline', 'true');
-      video.srcObject = media;
-      media.getVideoTracks()[0].onended = () => {
-        if (key !== epoch) return;
-        closeCam();
-        cameraMessage('摄像头连接已中断，请重新开启手势，或直接滑动点按');
-      };
-
-      function onProgress(pct, initializing = false) {
-        if (key !== epoch || (!initializing && pct <= lastProgressPct && !$('camProgress').hidden)) return;
-        lastProgressPct = pct;
-        $('camProgressBar').style.width = pct + '%';
-        hidden('camProgress', false);
-        if (initializing) gestureFeedback('摄像头已开启 · 正在初始化手势引擎…', '初始化中…');
-        else gestureFeedback('摄像头已开启 · 正在加载手势模型 ' + pct + '%', '加载 ' + pct + '%');
-      }
-
-      // 关闭时同时中止下载。按活跃流进度重置停滞超时（45 秒无进展或总时长超 180 秒才超时），避免国内弱网正常下载被中途打断。
-      let hardTimer = null, touchTimeout = () => {};
-      const timeout = new Promise((_, reject) => {
-        const failTimeout = () => reject(new DOMException('', 'TimeoutError'));
-        hardTimer = setTimeout(failTimeout, 180000);
-        touchTimeout = () => {
-          if (key !== epoch) return;
-          clearTimeout(camTimer);
-          camTimer = setTimeout(failTimeout, 45000);
-        };
-        touchTimeout();
-      });
-      try {
-        await Promise.race([video.play(), timeout]);
-        if (key !== epoch) return;
-        touchTimeout();
-        onProgress(0);
-        const [detector] = await Promise.race([Promise.all([loadHands(onProgress, signal, touchTimeout), demoPromise]), timeout]);
-        if (key !== epoch) return;
-        clearTimeout(camTimer);
-        clearTimeout(hardTimer);
-        if (!model.photos.length) {
-          closeCam();
-          return cameraMessage('示例图载入失败，请检查网络或添加照片后重试');
-        }
-        lastProgressPct = 100;
-        $('camProgressBar').style.width = '100%';
-        hidden('camProgress');
-        pip.classList.remove('loading');
-        pip.classList.add('ready');
-        lastSeen = performance.now();
-        gestureFeedback('手势已就绪 · 张开手掌滑出第 1 张照片', '等待入镜');
-        function check() {
-          if (key !== epoch) return;
-          try {
-            if (video.readyState >= 2) {
-              prevTS = max(prevTS + 1, performance.now());
-              const r = detector.detectForVideo(video, prevTS);
-              feed(r.landmarks[0], prevTS, (video.videoWidth || 640) / (video.videoHeight || 480));
-            }
-            camTimer = setTimeout(check, 55);
-          } catch {
-            closeCam();
-            cameraMessage('手势识别已停止，仍可左右滑动和点按');
-          }
-        }
-        check();
-      } finally {
-        clearTimeout(hardTimer);
-      }
-    } catch (err) {
+    const key = ++epoch;
+    return camera(key).catch(err => {
       if (key !== epoch) return;
       closeCam();
       cameraMessage(cameraError(err));
-    }
+    });
   }
-  on('camera', camera);
-  on('gesture', camera);
+
+  // 必须在点击事件的同步调用栈中申请权限，不能先等待图片或模型。
+  async function camera(key) {
+    const mediaPromise = navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    camController = new AbortController();
+    const { signal } = camController;
+    lastProgressPct = 0;
+    hidden('camPip', false);
+    pip.classList.add('loading');
+    $('stage').classList.add('camera-on');
+    gestureFeedback('正在请求摄像头权限 · 仅本机处理，不上传、不录音', '摄像头连接中…');
+    action(0);
+    measurePreview();
+    const demoPromise = prepareCameraPhotos(signal);
+    if (demoPromise) {
+      const checkPhotos = () => {
+        if (key === epoch && !model.photos.length) toast('示例图载入失败，请手动添加照片体验');
+      };
+      demoPromise.then(checkPhotos, checkPhotos);
+    }
+    let media;
+    try { media = await mediaPromise; }
+    catch (err) {
+      if (key !== epoch) return;
+      if (!['OverconstrainedError', 'ConstraintNotSatisfiedError'].includes(err.name)) throw err;
+      media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'user' } });
+    }
+    if (key !== epoch) { media.getTracks().forEach(t => t.stop()); return; }
+    stream = media;
+    video.autoplay = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute('autoplay', '');
+    video.setAttribute('muted', '');
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.setAttribute('x5-playsinline', 'true');
+    video.srcObject = media;
+    media.getVideoTracks()[0].onended = () => {
+      if (key !== epoch) return;
+      closeCam();
+      cameraMessage('摄像头连接已中断，请重新开启手势，或直接滑动点按');
+    };
+
+    const playTimeout = new Promise((_, reject) => {
+      camTimer = setTimeout(() => reject(new DOMException('', 'TimeoutError')), 45000);
+    });
+    await Promise.race([video.play(), playTimeout]);
+    if (key !== epoch) return;
+    clearTimeout(camTimer);
+    startInstantWave(key);
+    void upgradeGestures(key, signal);
+  }
+  on('camera', toggleCamera);
+  on('gesture', toggleCamera);
   addEventListener('pagehide', () => { closeCam(); silence(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden && camBusy) closeCam(); });
 

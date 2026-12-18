@@ -175,7 +175,7 @@ main {
   top: calc(2% + 50px);
   right: 10px;
   z-index: 6;
-  width: clamp(82px, 24%, 116px);
+  width: clamp(94px, 27%, 118px);
   aspect-ratio: 4 / 3;
   pointer-events: none;
   border-radius: 14px;
@@ -190,7 +190,7 @@ main {
 #camBadge {
   position: absolute;
   inset: auto 0 0;
-  padding: 3px 6px;
+  padding: 3px 6px 5px;
   font-size: 10px;
   line-height: 1.3;
   color: #ffefc8;
@@ -291,7 +291,7 @@ main {
 .zoomed #selected { top: 11.4%; }
 .camera-on #selected {
   top: max(15.6%, calc(2% + 50px));
-  left: min(50%, calc(100% - clamp(82px, 24%, 116px) - 68px));
+  left: min(50%, calc(100% - clamp(94px, 27%, 118px) - 68px));
   padding-inline: 9px;
 }
 .zoomed .camera-on #selected { top: max(11.4%, calc(2% + 50px)); }
