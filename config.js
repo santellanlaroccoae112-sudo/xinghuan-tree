@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   window.STAR_RING_CONFIG = {
-    apiBase: '',
+    apiBase: 'https://xinghuan-tree-gifts.starlit-fir-36.workers.dev',
     maxCipherBytes: 8 * 1024 * 1024,
     ttlDays: 30,
     repoName: 'xinghuan-tree',
