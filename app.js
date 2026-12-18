@@ -559,6 +559,7 @@
   const pip = $('camPip'), video = $('camVideo');
   let camBusy = false, stream = null, mp = null, epoch = 0, camTimer = null, prevTS = 0;
   let gestureEngine = 'none';
+  let instantLoadState = 'loading';
   let camController = null, lastProgressPct = 0, cardInset = 0;
   let stableLost = false, candidate = '', held = 0, stable = '', lastSeen = 0, lastSwipe = 0, cooldownFrames = 0, anchor = .5, fx = .5;
   const waveHist = [];
@@ -777,11 +778,18 @@
     }
   }
 
+  function instantIdleStatus() {
+    if (instantLoadState === 'failed') {
+      return '当前使用即时挥手（左右切牌 · 上挥放大 · 下挥聚树）· 也可直接点按';
+    }
+    return '即时挥手已就绪（左右切牌 · 上挥放大 · 下挥聚树）· 握拳/捏合精准模型后台加载 ' + lastProgressPct + '%（首次下完会自动缓存）';
+  }
+
   function startInstantWave(key) {
     gestureEngine = 'instant';
     pip.classList.remove('loading', 'detected');
     pip.classList.add('ready');
-    gestureFeedback('摄像头已开启 · 左右挥手展图与切牌 · 底部按钮可直接点按', '挥手已就绪');
+    gestureFeedback(instantIdleStatus(), '挥手已就绪');
 
     const surface = document.createElement('canvas');
     surface.width = 64;
@@ -789,8 +797,9 @@
     const ctx = surface.getContext('2d', { willReadFrequently: true });
     const prevLuma = new Uint8Array(64 * 48);
     let seeded = false, lastMotionSwipe = -Infinity;
-    // 350ms 窗口最多有 6 个采样点，循环复用，额外留一个位置给计时误差。
-    const samples = Array.from({ length: 7 }, () => ({ x: 0, t: 0 }));
+    const startedAt = performance.now();
+    // 500ms 窗口最多约 8 个采样点，循环复用，额外留余量给计时误差。
+    const samples = Array.from({ length: 10 }, () => ({ x: 0, y: 0, t: 0 }));
     const motionHist = [];
     let nextSample = 0;
 
@@ -806,57 +815,82 @@
         motionHist.length = 0;
         return;
       }
-      let changed = 0, sumX = 0;
+      let changed = 0, sumX = 0, sumY = 0;
       for (let p = 0, i = 0; p < prevLuma.length; p++, i += 4) {
         const luma = (pixels[i] * 77 + pixels[i + 1] * 150 + pixels[i + 2] * 29) >> 8;
         if (abs(luma - prevLuma[p]) > 24) {
           changed++;
           sumX += 1 - ((p % 64) + .5) / 64;
+          sumY += (((p / 64) | 0) + .5) / 48;
         }
         prevLuma[p] = luma;
       }
       if (!seeded) { seeded = true; return; }
+      if (now - startedAt < 500) { motionHist.length = 0; return; }
       const ratio = changed / prevLuma.length;
       if (ratio < .025 || ratio > .48) return;
 
-      const cx = sumX / changed;
+      const cx = sumX / changed, cy = sumY / changed;
       const sample = samples[nextSample];
       nextSample = (nextSample + 1) % samples.length;
       sample.x = cx;
+      sample.y = cy;
       sample.t = now;
       motionHist.push(sample);
-      if (now - lastMotionSwipe < 850 || motionHist.length < 2 || now - motionHist[0].t < 60) return;
-      const dx = cx - motionHist[0].x;
-      if (abs(dx) <= .14) return;
-      let totalAbsStep = 0;
+      if (now - lastMotionSwipe < 980 || motionHist.length < 2 || now - motionHist[0].t < 60) return;
+      const dx = cx - motionHist[0].x, dy = cy - motionHist[0].y;
+      let totalAbsStepX = 0, totalAbsStepY = 0;
       for (let i = 1; i < motionHist.length; i++) {
-        totalAbsStep += abs(motionHist[i].x - motionHist[i - 1].x);
+        totalAbsStepX += abs(motionHist[i].x - motionHist[i - 1].x);
+        totalAbsStepY += abs(motionHist[i].y - motionHist[i - 1].y);
       }
-      if (abs(dx) / totalAbsStep < .65) return;
+      const horizontal = abs(dx) > abs(dy) * 1.25 && abs(dx) > .16
+        && totalAbsStepX > 0 && abs(dx) / totalAbsStepX >= .65;
+      const vertical = abs(dy) > abs(dx) * 1.25 && abs(dy) > .15
+        && totalAbsStepY > 0 && abs(dy) / totalAbsStepY >= .65;
+      if (!horizontal && !vertical) return;
+      const down = vertical && dy > 0;
+      if (down && level < 1) return;
 
-      const dir = dx > 0 ? 1 : -1;
       lastMotionSwipe = now;
       motionHist.length = 0;
       pip.classList.add('detected');
+      if (down) {
+        action(0);
+        gestureFeedback('下挥已聚拢星树 · 左右或上挥再展第 1 张', '下挥聚树');
+        return;
+      }
       if (!model.photos.length) return;
-      if (level === 0) {
+      if (horizontal) {
+        if (level === 0) {
+          action(1, 0);
+          gestureFeedback('挥手展开第 1 张 · 左右切牌 · 上挥放大 · 下挥聚树', '挥手展开');
+        } else {
+          const dir = dx > 0 ? 1 : -1;
+          flip(dir);
+          const count = (selected + 1) + '/' + model.photos.length;
+          gestureFeedback('即时挥手切牌 · 第 ' + count + ' 张 · 上挥放大 · 下挥聚树', '挥手 ' + count);
+        }
+      } else if (level === 0) {
         action(1, 0);
-        gestureFeedback('挥手展开第 1 张 · 左右挥手切牌 · 放大/聚树可点按', '挥手展开');
+        gestureFeedback('上挥展开第 1 张 · 再上挥放大 · 下挥聚树', '上挥展开');
+      } else if (level === 1) {
+        action(2, selected);
+        gestureFeedback('上挥放大特写 · 再上挥还原 · 下挥聚树', '上挥放大');
       } else {
-        flip(dir);
-        const count = (selected + 1) + '/' + model.photos.length;
-        gestureFeedback('即时挥手切牌 · 第 ' + count + ' 张', '挥手 ' + count);
+        action(1, selected);
+        gestureFeedback('上挥已还原 · 左右切牌 · 下挥聚树', '上挥还原');
       }
     }
 
     function check() {
       if (key !== epoch || gestureEngine !== 'instant') return;
       const now = performance.now();
-      while (motionHist.length && now - motionHist[0].t > 350) motionHist.shift();
-      if (lastMotionSwipe !== -Infinity && now - lastMotionSwipe > 600) {
+      while (motionHist.length && now - motionHist[0].t > 500) motionHist.shift();
+      if (lastMotionSwipe !== -Infinity && now - lastMotionSwipe > 650) {
         pip.classList.remove('detected');
-        if (now - lastMotionSwipe > 900) {
-          say('camState', '挥手已就绪');
+        if (now - lastMotionSwipe > 1000) {
+          gestureFeedback(instantIdleStatus(), '挥手已就绪');
           lastMotionSwipe = -Infinity;
         }
       }
@@ -888,6 +922,7 @@
       lastProgressPct = pct;
       $('camProgressBar').style.width = pct + '%';
       hidden('camProgress', false);
+      if ($('camState').textContent === '挥手已就绪') status(instantIdleStatus());
     }
 
     let detector;
@@ -898,8 +933,9 @@
     } catch {
       cancel();
       if (key !== epoch) return;
+      instantLoadState = 'failed';
       hidden('camProgress');
-      gestureFeedback('即时挥手可用 · 放大/聚树可直接点按', '挥手已就绪');
+      gestureFeedback(instantIdleStatus(), '挥手已就绪');
       return;
     } finally {
       clearTimeout(idleTimer);
@@ -914,7 +950,7 @@
     $('camProgressBar').style.width = '100%';
     hidden('camProgress');
     lastSeen = lastSwipe = performance.now();
-    gestureFeedback('精准手势就绪 · 张掌展图 · 挥手切牌 · 捏合放大 · 握拳聚树', '精准手势就绪');
+    gestureFeedback('精准手势已就绪 · 张掌展开 / 挥手切牌 / 捏合放大 / 握拳聚树（已缓存，下次秒开）', '精准手势就绪');
 
     function check() {
       if (key !== epoch || gestureEngine !== 'mediapipe') return;
@@ -929,6 +965,7 @@
         // 运行中识别器异常也保留当前视频流，退回即时挥手。
         mp = null;
         try { detector.close(); } catch {}
+        instantLoadState = 'failed';
         startInstantWave(key);
       }
     }
@@ -961,6 +998,7 @@
     });
     camController = new AbortController();
     const { signal } = camController;
+    instantLoadState = 'loading';
     lastProgressPct = 0;
     hidden('camPip', false);
     pip.classList.add('loading');
