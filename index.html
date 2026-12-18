@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:* blob: data:; object-src 'none'; base-uri 'self'; form-action 'none'">
-  <meta name="theme-color" content="#100e29">
-  <title>星环引力 · 星树礼物工坊</title>
+  <meta name="theme-color" content="#05070e">
+  <title>星环引力 · 暗夜黑金 3D 礼物工坊</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body class="writer">
   <script src="./config.js"></script>
-  <section id="giftLoading" class="overlay" role="status"><div><i class="star">✦</i>正在安全拆封礼物…</div></section>
+  <section id="giftLoading" class="overlay" role="status"><div><i class="star">✦</i>正在安全拆封暗夜星环礼物…</div></section>
   <section id="giftError" class="overlay" role="alert" hidden>
     <div><i class="star">✧</i><p id="errorText"></p><a id="goWorkshop" href="./">前往空白工坊自己做一份</a></div>
   </section>
@@ -21,15 +21,20 @@
       <circle cx="27" cy="27" r="18" fill="none" stroke="currentColor" stroke-width="1.2"/>
       <ellipse cx="27" cy="27" rx="28" ry="7" transform="rotate(-32 27 27)" fill="none" stroke="currentColor" stroke-width="1.6"/>
       <path fill="currentColor" d="M26 11 Q26 24 38 26 Q27 27 26 41 Q25 28 14 26 Q25 25 26 11 M44 1 L46 7 51 9 46 11 44 16 42 11 37 9 42 7Z"/>
-    </svg>星环引力<span>礼物工坊</span></h1>
+    </svg>星环引力<span>暗夜黑金 3D 工坊</span></h1>
     <div class="row">
       <button id="guide">使用指南</button>
       <a id="repo" target="_blank" rel="noopener noreferrer" aria-label="GitHub 源码">GitHub ↗</a>
     </div>
   </header>
   <main>
-    <section id="stage" aria-label="礼物预览">
-      <canvas id="night" width="1080" height="1920" aria-label="轻点拆开，左右滑动选图，轻点照片放大，下滑聚拢"></canvas>
+    <section id="stage" aria-label="暗夜黑金 3D 礼物预览">
+      <canvas id="night" width="720" height="1280" aria-label="轻点拆开礼物，左右滑动星尘切牌，轻点照片放大，下滑聚拢成树"></canvas>
+      <div id="webglFallback" hidden>
+        <i class="star">✦</i>
+        <p>当前环境暂不支持 3D WebGL 渲染</p>
+        <small>请使用 Safari、Chrome 或系统浏览器打开本页，即可体验暗夜黑金 3D 星树与单张滑牌互动。</small>
+      </div>
       <div id="topBar">
         <button id="reform" hidden>重播成形</button>
         <button id="gesture" class="author" aria-pressed="false">开启手势</button>
@@ -45,9 +50,9 @@
         <button id="letterBtn">读信</button>
       </div>
       <div id="live" role="status" hidden></div>
-      <div id="hint" hidden>轻点放大 · 左右选图 · 下滑聚拢</div>
+      <div id="hint" hidden>左右滑动切牌 · 轻点放大 · 下滑聚拢</div>
       <div id="selected" role="status" hidden></div>
-      <div class="author" id="stageNote"><span>✧</span> 实时预览 <span>✧</span></div>
+      <div class="author" id="stageNote"><span>✧</span> 暗夜黑金 3D 实时预览 <span>✧</span></div>
     </section>
 
     <section id="tools" class="author" aria-label="制作礼物">
@@ -60,7 +65,7 @@
           <label>送给谁<input id="to" maxlength="40" placeholder="收礼人的称呼" autocomplete="off"></label>
           <label>你的署名<input id="from" maxlength="40" placeholder="你的名字" autocomplete="off"></label>
         </div>
-        <label>一句祝福<input id="title" maxlength="70" placeholder="写在星树上方，拆开就能看见" autocomplete="off"></label>
+        <label>一句祝福<input id="title" maxlength="70" placeholder="写在暗夜星树上方，拆开就能看见" autocomplete="off"></label>
         <div>
           <div class="apart">
             <h2>挂上照片 <small id="count" role="status">0 / 6</small></h2>
@@ -70,20 +75,20 @@
             <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M17 5H6Q3 5 3 8V24Q3 27 6 27H23Q26 27 26 24V16M21 8H31M26 3V13M3 23L11 15 17 21 21 17 26 22"/><circle cx="10" cy="11" r="2"/>
             </svg>
-            添加照片 <small>建议 3–4 张，最多 6 张</small>
+            添加照片 <small>建议 3–4 张，最多 6 张，逐张 3D 滑出</small>
           </button>
           <input id="files" type="file" accept="image/*" multiple hidden>
           <input id="replace" type="file" accept="image/*" hidden>
           <div id="photoList"></div>
           <div class="apart"><button id="scatter" hidden>散开照片</button><button id="clear" hidden>移除全部</button></div>
         </div>
-        <label>藏一封信<textarea id="letterText" rows="3" placeholder="想说的话，留在这里…" autocomplete="off"></textarea></label>
-        <p class="privacy">隐私说明：只有你点击「生成加密礼物链接」时，照片与信才会在浏览器用 AES-GCM 加密并仅上传密文；解密密钥只保留在链接 # 后不发往服务器，密文默认 30 天自动过期，也可随时撤销。</p>
+        <label>藏一封信<textarea id="letterText" rows="3" placeholder="想说的话，藏进烫金信笺…" autocomplete="off"></textarea></label>
+        <p class="privacy">隐私说明：只有你点击「生成加密礼物链接」时，照片与信才会在浏览器用 AES-256-GCM 加密并仅上传密文；解密密钥只保留在链接 # 后不发往服务器，密文默认 30 天自动过期，也可随时撤销。</p>
       </section>
 
       <section id="delivery" hidden>
         <div><h2 id="recipient"></h2><p id="info"></p></div>
-        <p class="privacy">隐私说明：只有你点击「生成加密礼物链接」时，照片与信才会在浏览器用 AES-GCM 加密并仅上传密文；解密密钥只保留在链接 # 后不发往服务器，密文默认 30 天自动过期，也可随时撤销。</p>
+        <p class="privacy">隐私说明：只有你点击「生成加密礼物链接」时，照片与信才会在浏览器用 AES-256-GCM 加密并仅上传密文；解密密钥只保留在链接 # 后不发往服务器，密文默认 30 天自动过期，也可随时撤销。</p>
         <button class="primary" id="createLink">生成加密礼物链接</button>
         <p id="linkResult" role="status"></p>
         <div id="linkBox" hidden>
@@ -93,9 +98,9 @@
         </div>
         <div id="previousLinks"></div>
         <h3>离线文件</h3>
-        <p>把单个 HTML 发给对方，用浏览器打开即可。文件没有加密，请只发给收礼人。大小随照片而变。</p>
-        <button id="giveLight">下载轻量离线礼物 HTML（约 1 MB，手机/电脑触摸查看）</button>
-        <button id="give">下载完整手势离线礼物 HTML（约 24 MB，电脑 Chrome 离线手势）</button>
+        <p>把单个 3D HTML 发给对方，用浏览器打开即可。文件没有加密，请只发给收礼人。大小随照片而变。</p>
+        <button id="giveLight">下载轻量 3D 离线礼物 HTML（约 1 MB，手机/电脑触摸滑牌）</button>
+        <button id="give">下载完整手势 3D 离线礼物 HTML（约 24 MB，电脑 Chrome 离线挥手手势）</button>
         <p id="result" role="status"></p>
         <div class="pair"><button id="movie">导出短片</button><button id="picture">保存贺卡</button></div>
         <p id="compat"></p>
@@ -108,24 +113,29 @@
     <button id="exit" hidden>返回编辑</button>
   </main>
   <dialog id="help" aria-labelledby="helpTitle">
-    <h2 id="helpTitle">让星环托起一份礼物</h2>
-    <h3>01　制作</h3>
-    <p>写下称呼、祝福或信，选择照片并加上寄语。用示例图也能体验。刷新或离开页面将清空草稿。</p>
-    <h3>02　拆开</h3>
-    <p>先预览收礼。点击照片放大，左右滑动切换，下滑聚拢，点「读信」打开信笺。也可用方向键、回车键和 Esc。</p>
-    <p>有照片时可点「开启手势」。摄像头仅在本机识别，不收音、不保存画面。张掌散开、左右移动选图、捏合放大、握拳聚拢。微信内请用触摸操作。</p>
-    <h3>03　送出</h3>
-    <p>分享完整加密链接或下载离线礼物。下载的贺卡和短片仅供观看。</p>
-    <a id="doubao" target="_blank" rel="noopener noreferrer">下载豆包「工作」桌面版工坊 ZIP ↗</a>
+    <h2 id="helpTitle">暗夜黑金 3D · 单张滑牌指南</h2>
+    <h3>01　三步制作</h3>
+    <p>写下称呼、祝福与信件，选 1–6 张照片（建议 3–4 张）并写寄语。也可以点「填入示例图体验」再点「预览收礼」。刷新或离开页面会清空草稿。</p>
+    <h3>02　触控与键盘</h3>
+    <p>点「拆开礼物」星树旋散、只滑出第 1 张（1 / N）；左右滑动屏幕或点 ‹ / › 触发金色星尘横扫切下一张；轻点照片或点「放大」看特写；下滑或点「聚拢」磁吸回树；点「读信」3D 展开烫金信笺。电脑亦支持方向键、回车与 Esc。</p>
+    <h3>03　隔空挥手手势</h3>
+    <p>在系统浏览器（Safari / Chrome）点「开启手势」按需加载本机模型（不上传、不录音）：张开手掌只出第 1 张、左右挥手星尘切牌、两指捏合放大/还原、握拳磁吸聚树。微信内请直接触控操作，或点右上角选「在浏览器打开」使用手势。</p>
+    <a id="doubao" target="_blank" rel="noopener noreferrer">下载豆包「工作」桌面端 3D 工坊 ZIP ↗</a>
     <button class="primary" id="closeHelp">知道了</button>
   </dialog>
   <dialog id="letter" aria-labelledby="dear">
-    <h2 id="dear"></h2><p id="words"></p><p id="signed"></p>
-    <div class="pair"><button id="again">再看一次</button><button id="back">回到树下</button></div>
-    <a id="makeOne" href="./">我也想做一份</a>
+    <div class="letter-frame">
+      <div class="letter-ornament" aria-hidden="true"><span></span><i>✦</i><span></span></div>
+      <h2 id="dear"></h2>
+      <p id="words"></p>
+      <p id="signed"></p>
+      <div class="pair"><button id="again">再看一次</button><button id="back">回到树下</button></div>
+      <a id="makeOne" href="./">我也想做一份</a>
+    </div>
   </dialog>
   <div id="toast" role="status" hidden></div>
   <script src="./crypto.js"></script>
+  <script src="./assets/obsidian-engine.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
