@@ -464,9 +464,10 @@
   // MediaPipe 隔空挥手手势（仅在点击「开启手势」时按需懒加载本站静态资源）
   // 模型与完整离线礼物共用原始字节。缓存不可用时仍能从同源加载。
   const mpSizes = [137735, 204284, 9574032, 7819105];
+  const mpFileCache = mpFiles.map(() => null);
   let mpAssetBuffers = null;
 
-  async function handAssets(onProgress = () => {}, signal) {
+  async function handAssets(onProgress = () => {}, signal, onActivity = () => {}) {
     if (mpAssetBuffers) return mpAssetBuffers;
     if (isFileProto && !window.STAR_RING_LOCAL_MP) await loadLocalScript('./assets/doubao-mediapipe.js');
     if (window.STAR_RING_LOCAL_MP) {
@@ -480,9 +481,14 @@
     const sum = values => values.reduce((a, b) => a + b, 0);
     function report(i, size) {
       received[i] = size;
+      onActivity();
       onProgress(min(99, floor(100 * sum(received) / sum(totals))));
     }
     const buffers = await Promise.all(mpFiles.map(async (file, i) => {
+      if (mpFileCache[i]) {
+        report(i, mpFileCache[i].byteLength);
+        return mpFileCache[i];
+      }
       const path = './assets/mediapipe/' + file;
       if (cache) {
         try {
@@ -490,6 +496,7 @@
           if (hit) {
             const data = await hit.arrayBuffer();
             if (data.byteLength === mpSizes[i]) {
+              mpFileCache[i] = data;
               report(i, data.byteLength);
               return data;
             }
@@ -498,6 +505,7 @@
       }
       const response = await fetch(path, { mode: 'same-origin', signal });
       if (!response.ok) throw new Error('手势资源不可用');
+      onActivity();
       const length = Number(response.headers.get('Content-Length'));
       if (!response.headers.get('Content-Encoding') && length >= mpSizes[i]) totals[i] = length;
       let data;
@@ -526,6 +534,7 @@
         if (data.byteLength !== mpSizes[i]) throw new Error('手势资源不完整');
         report(i, data.byteLength);
       }
+      mpFileCache[i] = data;
       // 只持久化完整的解压后内容，避免缓存截断的文件或错误页。
       if (cache) {
         try { await cache.put(path, new Response(data)); } catch {}
@@ -599,10 +608,11 @@
     dock();
   }
 
-  async function loadHands(onProgress, signal) {
+  async function loadHands(onProgress, signal, onActivity = () => {}) {
     if (mp) return mp;
-    const [lib, js, wasm, task] = await handAssets(onProgress, signal);
+    const [lib, js, wasm, task] = await handAssets(onProgress, signal, onActivity);
     if (signal.aborted) throw new DOMException('', 'AbortError');
+    onActivity();
     onProgress(99, true);
     const urls = [lib, js, wasm].map((data, i) => URL.createObjectURL(new Blob([data], {
       type: i === 2 ? 'application/wasm' : 'text/javascript'
@@ -822,42 +832,56 @@
         else gestureFeedback('摄像头已开启 · 正在加载手势模型 ' + pct + '%', '加载 ' + pct + '%');
       }
 
-      // 关闭时同时中止下载。即使底层 WASM 初始化不支持取消，迟到的结果也会被释放。
+      // 关闭时同时中止下载。按活跃流进度重置停滞超时（45 秒无进展或总时长超 180 秒才超时），避免国内弱网正常下载被中途打断。
+      let hardTimer = null, touchTimeout = () => {};
       const timeout = new Promise((_, reject) => {
-        camTimer = setTimeout(() => reject(new DOMException('', 'TimeoutError')), 60000);
+        const failTimeout = () => reject(new DOMException('', 'TimeoutError'));
+        hardTimer = setTimeout(failTimeout, 180000);
+        touchTimeout = () => {
+          if (key !== epoch) return;
+          clearTimeout(camTimer);
+          camTimer = setTimeout(failTimeout, 45000);
+        };
+        touchTimeout();
       });
-      await Promise.race([video.play(), timeout]);
-      if (key !== epoch) return;
-      onProgress(0);
-      const [detector] = await Promise.race([Promise.all([loadHands(onProgress, signal), demoPromise]), timeout]);
-      if (key !== epoch) return;
-      clearTimeout(camTimer);
-      if (!model.photos.length) {
-        closeCam();
-        return cameraMessage('示例图载入失败，请检查网络或添加照片后重试');
-      }
-      lastProgressPct = 100;
-      $('camProgressBar').style.width = '100%';
-      hidden('camProgress');
-      pip.classList.remove('loading');
-      pip.classList.add('ready');
-      lastSeen = performance.now();
-      gestureFeedback('手势已就绪 · 张开手掌滑出第 1 张照片', '等待入镜');
-      function check() {
+      try {
+        await Promise.race([video.play(), timeout]);
         if (key !== epoch) return;
-        try {
-          if (video.readyState >= 2) {
-            prevTS = max(prevTS + 1, performance.now());
-            const r = detector.detectForVideo(video, prevTS);
-            feed(r.landmarks[0], prevTS, (video.videoWidth || 640) / (video.videoHeight || 480));
-          }
-          camTimer = setTimeout(check, 55);
-        } catch {
+        touchTimeout();
+        onProgress(0);
+        const [detector] = await Promise.race([Promise.all([loadHands(onProgress, signal, touchTimeout), demoPromise]), timeout]);
+        if (key !== epoch) return;
+        clearTimeout(camTimer);
+        clearTimeout(hardTimer);
+        if (!model.photos.length) {
           closeCam();
-          cameraMessage('手势识别已停止，仍可左右滑动和点按');
+          return cameraMessage('示例图载入失败，请检查网络或添加照片后重试');
         }
+        lastProgressPct = 100;
+        $('camProgressBar').style.width = '100%';
+        hidden('camProgress');
+        pip.classList.remove('loading');
+        pip.classList.add('ready');
+        lastSeen = performance.now();
+        gestureFeedback('手势已就绪 · 张开手掌滑出第 1 张照片', '等待入镜');
+        function check() {
+          if (key !== epoch) return;
+          try {
+            if (video.readyState >= 2) {
+              prevTS = max(prevTS + 1, performance.now());
+              const r = detector.detectForVideo(video, prevTS);
+              feed(r.landmarks[0], prevTS, (video.videoWidth || 640) / (video.videoHeight || 480));
+            }
+            camTimer = setTimeout(check, 55);
+          } catch {
+            closeCam();
+            cameraMessage('手势识别已停止，仍可左右滑动和点按');
+          }
+        }
+        check();
+      } finally {
+        clearTimeout(hardTimer);
       }
-      check();
     } catch (err) {
       if (key !== epoch) return;
       closeCam();
